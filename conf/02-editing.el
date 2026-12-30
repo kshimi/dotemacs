@@ -1,6 +1,10 @@
 ;; C-h を Backspace (DEL) として扱う
 (keyboard-translate ?\C-h ?\C-?)
 
+;; バックアップ (ファイル名~) を編集中のフォルダに作らず、1か所にまとめる
+(setq backup-directory-alist
+      `(("." . ,(expand-file-name "backups/" user-emacs-directory))))
+
 ;; paren
 (show-paren-mode t) ; モード自体を有効化
 
