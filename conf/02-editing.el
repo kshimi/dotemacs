@@ -1,3 +1,8 @@
+;; 新しいファイルは UTF-8 で保存し、既存ファイルの判定でも UTF-8 を優先する
+;; （日本語 Windows では既定が Shift_JIS 系になるため）
+(set-coding-system-priority 'utf-8)
+(setq-default buffer-file-coding-system 'utf-8)
+
 ;; C-h を Backspace (DEL) として扱う
 (keyboard-translate ?\C-h ?\C-?)
 
