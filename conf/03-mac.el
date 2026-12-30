@@ -27,8 +27,8 @@
 
   ;;; --- フレーム（ウィンドウ）設定 ---
   (setq initial-frame-alist
-	'((top . 0.0) (left . 1.0)
-          (height . 65) (width . 140)))
+	'((top . 0.0) (left . 0.3)
+          (height . 60) (width . 90)))
 
   ;;; --- フレーム（ウィンドウ）操作のキー割り当て ---
   ;; emacs-mac 29.4 は macOS 27 でマウスによるサイズ変更・最小化・最大化が
