@@ -257,7 +257,8 @@
 (defun claude-compose--recall (index)
   "INDEX 番目の履歴を入力欄に出す。nil なら、呼び出す前の文章に戻す。"
   (unless claude-compose--recall-index
-    (setq claude-compose--recall-draft (buffer-string)))
+    (setq claude-compose--recall-draft
+          (buffer-substring-no-properties (point-min) (point-max))))
   (setq claude-compose--recall-index index)
   (claude-compose--replace-input
    (if index
@@ -325,7 +326,9 @@ end run"
   "入力欄の文章を送り先のアプリに貼り付ける。送信はしない。
 成功したら文章を履歴に移し、入力欄を空にする。"
   (interactive)
-  (let* ((text (string-trim-right (buffer-string)))
+  (let* (;; 文字の装飾が付いたままだと、保存した履歴を読み込めなくなる
+         (text (string-trim-right
+                (buffer-substring-no-properties (point-min) (point-max))))
          (destination (claude-compose--destination))
          (app (car destination))
          (link (cdr (assoc (cdr destination) (claude-compose--projects)))))
