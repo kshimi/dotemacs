@@ -2,12 +2,12 @@
   :mode ("\\.md\\'" . gfm-mode)
   :init
   (setq markdown-command "multimarkdown") ; プレビューに必要（brew install multimarkdown で導入可能）
+  :custom
+  ;; 見出しをレベルに応じて大きく表示する（パッケージの読み込み前に設定しないと効かない）
+  (markdown-header-scaling t)
   :config
   ;; 長い行を画面端で折り返す（物理的な改行は入れない）
   (add-hook 'markdown-mode-hook 'visual-line-mode)
-  
-  ;; 見出しごとに編集しやすくなる設定
-  (setq markdown-header-scaling t)
   
   ;; キーバインドの設定
   :bind (:map markdown-mode-map
