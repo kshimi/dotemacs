@@ -53,6 +53,7 @@
 (defvar claude-compose--process nil "貼り付け中のプロセス。")
 (defvar claude-compose--saved-windows nil "入力欄を開く前のウィンドウ配置。")
 (defvar claude-compose--draft-timer nil "書きかけを保存するタイマー。")
+(defvar claude-compose--saved-draft nil "最後に保存した書きかけの内容。")
 (defvar claude-compose--recall-index nil
   "呼び出し中の履歴の番号（0 が最新）。呼び出していなければ nil。
 -1 は、呼び出したあとに送り先を変えたなどで、どの履歴とも対応しない状態。
@@ -324,7 +325,10 @@ nil でない間は `claude-compose--recall-draft' に元の書きかけがあ�
                                  (car (claude-compose--destination))))
                      :text)))
   (claude-compose--replace-input
-   (or claude-compose--recalled-text claude-compose--recall-draft)))
+   (or claude-compose--recalled-text claude-compose--recall-draft))
+  ;; 呼び出しを undo で取り消すと、入力欄と上の変数が食い違うため、戻れなくする。
+  ;; 元の書きかけには `claude-compose-next' で戻れる。
+  (setq buffer-undo-list nil))
 
 (defun claude-compose-previous ()
   "1 つ前の履歴を呼び出す。"
@@ -472,20 +476,25 @@ end run"
 
 ;;; --- 書きかけの保存 ---
 
+(defun claude-compose--draft-data ()
+  "書きかけとして保存する内容を返す。"
+  (list :text (claude-compose--input-text)
+        ;; 履歴を呼び出している間は、元の書きかけも残す
+        :recalled (and claude-compose--recall-index
+                       claude-compose--recalled-text)
+        :draft (and claude-compose--recall-index
+                    claude-compose--recall-draft)))
+
 (defun claude-compose--save-draft ()
-  "入力欄に変更があれば、書きかけとして保存する。"
+  "前回の保存から変わっていれば、入力欄の内容を書きかけとして保存する。"
   (when-let ((buffer (get-buffer claude-compose--input-name)))
     (with-current-buffer buffer
-      (when (buffer-modified-p)
-        (claude-compose--write
-         "draft.eld"
-         (list :text (claude-compose--input-text)
-               ;; 履歴を呼び出している間は、元の書きかけも残す
-               :recalled (and claude-compose--recall-index
-                              claude-compose--recalled-text)
-               :draft (and claude-compose--recall-index
-                           claude-compose--recall-draft)))
-        (set-buffer-modified-p nil)))))
+      ;; undo すると未変更の印に戻ることがあるため、印ではなく内容を比べる
+      (let ((data (claude-compose--draft-data)))
+        (unless (equal data claude-compose--saved-draft)
+          (claude-compose--write "draft.eld" data)
+          (setq claude-compose--saved-draft data)))
+      (set-buffer-modified-p nil))))
 
 ;;; --- 入力欄 ---
 
@@ -531,7 +540,8 @@ end run"
                                                   (stringp draft)
                                                   -1)
                 claude-compose--recalled-text (plist-get saved :recalled)
-                claude-compose--recall-draft (or draft ""))
+                claude-compose--recall-draft (or draft "")
+                claude-compose--saved-draft (claude-compose--draft-data))
           (current-buffer)))))
 
 (defun claude-compose--history-buffer ()
