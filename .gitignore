@@ -12,3 +12,6 @@ projects
 /eln-cache
 /transient
 /projectile-bookmarks.eld
+
+# Claude 向けの入力欄の履歴、書きかけ、プロジェクトの一覧 (私的な情報)
+/claude-compose/
