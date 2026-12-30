@@ -84,6 +84,8 @@ sudo apt update && sudo apt install emacs ripgrep cmake
 | `M-s l` | Consult Line (ファイル内検索) |
 | `M-s r` | Consult Ripgrep (プロジェクト内高速検索) |
 | `M-x vterm` | ターミナル起動 |
+| `C-c w m` / `C-c w i` / `C-c w f` | ウィンドウの最大化 / 最小化 / 全画面 (macOS のみ) |
+| `C-c w` + 矢印キー | ウィンドウのサイズ変更。続けて矢印キーだけで変更可 (macOS のみ) |
 
 ---
 
