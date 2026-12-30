@@ -54,9 +54,13 @@
 (defvar claude-compose--saved-windows nil "入力欄を開く前のウィンドウ配置。")
 (defvar claude-compose--draft-timer nil "書きかけを保存するタイマー。")
 (defvar claude-compose--recall-index nil
-  "呼び出し中の履歴の番号（0 が最新）。呼び出していなければ nil。")
+  "呼び出し中の履歴の番号（0 が最新）。呼び出していなければ nil。
+-1 は、呼び出したあとに送り先を変えたなどで、どの履歴とも対応しない状態。
+nil でない間は `claude-compose--recall-draft' に元の書きかけがある。")
 (defvar claude-compose--recall-draft ""
   "履歴を呼び出す前に入力欄にあった文章。")
+(defvar claude-compose--recalled-text nil
+  "最後に呼び出した履歴の文章。呼び出したあとの編集を見分けるために使う。")
 
 ;;; --- ファイルの読み書き ---
 
@@ -67,32 +71,53 @@
       (make-directory claude-compose-directory t)))
   (expand-file-name name claude-compose-directory))
 
-(defun claude-compose--read-all (name)
-  "NAME に保存された Lisp のデータを、すべて順に読んでリストで返す。"
+(defun claude-compose--read-all (name &optional log)
+  "NAME に 1 行ずつ保存された Lisp のデータを、順に読んでリストで返す。
+壊れた行は読み飛ばす。LOG が nil なら、次の保存で上書きされて失われないよう、
+壊れたファイルの写しを残す。"
   (let ((file (claude-compose--file name))
-        (items nil))
+        (items nil)
+        (broken nil))
     (when (file-exists-p file)
       (with-temp-buffer
         (let ((coding-system-for-read 'utf-8-unix))
           (insert-file-contents file))
-        (while (progn (skip-chars-forward " \t\n") (not (eobp)))
-          (push (read (current-buffer)) items))))
+        (dolist (line (split-string (buffer-string) "\n" t "[ \t]+"))
+          (condition-case nil
+              (push (car (read-from-string line)) items)
+            (error (setq broken t)))))
+      (when broken
+        (if log
+            (message "%s の壊れた行を読み飛ばしました" file)
+          (let ((copy (concat file (format-time-string ".broken-%Y%m%d%H%M%S"))))
+            (copy-file file copy t)
+            (message "%s が壊れているため、写しを残しました: %s" file copy)))))
     (nreverse items)))
 
 (defun claude-compose--write (name data &optional append)
   "DATA を NAME に保存する。APPEND が non-nil なら末尾に 1 行加える。"
-  (let ((coding-system-for-write 'utf-8-unix)
-        (print-escape-newlines t)
-        (print-length nil)
-        (print-level nil))
-    (write-region (concat (prin1-to-string data) "\n") nil
-                  (claude-compose--file name) append 'silent)))
+  (let* ((coding-system-for-write 'utf-8-unix)
+         (print-escape-newlines t)
+         (print-length nil)
+         (print-level nil)
+         (file (claude-compose--file name))
+         (line (concat (prin1-to-string data) "\n")))
+    (if append
+        ;; 前の行が途中で切れていても巻き込まれないよう、改行してから書く
+        (write-region (concat "\n" line) nil file t 'silent)
+      ;; 書き込みの途中で終了しても壊れないよう、別のファイルに書いて置き換える
+      (let ((temporary (make-temp-file (concat file ".tmp"))))
+        (write-region line nil temporary nil 'silent)
+        (rename-file temporary file t)))))
 
 ;;; --- プロジェクトの一覧 ---
 
 (defun claude-compose--projects ()
   "登録済みのプロジェクトを (名前 . リンク) のリストで返す。"
-  (car (claude-compose--read-all "projects.eld")))
+  (seq-filter (lambda (project)
+                (and (stringp (car-safe project)) (stringp (cdr-safe project))))
+              (let ((projects (car (claude-compose--read-all "projects.eld"))))
+                (and (proper-list-p projects) projects))))
 
 (defun claude-compose--save-projects (projects)
   "PROJECTS を保存する。"
@@ -124,7 +149,7 @@
   (or claude-compose--destination
       (setq claude-compose--destination
             (let ((saved (car (claude-compose--read-all "destination.eld"))))
-              (if (and (assoc (car saved) claude-compose-apps)
+              (if (and (assoc (car-safe saved) claude-compose-apps)
                        (or (null (cdr saved))
                            (assoc (cdr saved) (claude-compose--projects))))
                   saved
@@ -138,8 +163,9 @@
 
 (defun claude-compose--set-destination (destination)
   "送り先を DESTINATION に変え、履歴の表示も合わせる。"
-  (setq claude-compose--destination destination
-        claude-compose--recall-index nil)
+  (setq claude-compose--destination destination)
+  (when claude-compose--recall-index
+    (setq claude-compose--recall-index -1))
   (claude-compose--write "destination.eld" destination)
   (claude-compose--render-history)
   (force-mode-line-update t))
@@ -179,9 +205,13 @@
   "APP の履歴を新しい順で返す。"
   (cdr (or (assoc app claude-compose--histories)
            (car (push (cons app
-                            (nreverse
-                             (claude-compose--read-all
-                              (cdr (assoc app claude-compose-apps)))))
+                            (seq-filter
+                             (lambda (entry)
+                               (and (proper-list-p entry)
+                                    (stringp (plist-get entry :text))))
+                             (nreverse
+                              (claude-compose--read-all
+                               (cdr (assoc app claude-compose-apps)) t))))
                       claude-compose--histories)))))
 
 (defun claude-compose--add-history (destination text)
@@ -213,7 +243,9 @@
                                "\n")
                        'face 'font-lock-keyword-face)
                       (plist-get entry :text) "\n\n")
-              (put-text-property start (point) 'claude-compose-entry entry))))
+              (put-text-property start (point) 'claude-compose-entry entry)))
+          ;; 最後の空行を除き、最新の履歴の上にカーソルを置く
+          (delete-char -2))
         (setq header-line-format
               (claude-compose--escape (format " %s の履歴  RET: 入力欄に呼び出す" app)))
         (goto-char (point-max))
@@ -227,7 +259,8 @@
 (defun claude-compose-history-recall ()
   "カーソル位置の履歴を、入力欄に呼び出す。"
   (interactive)
-  (let ((entry (get-text-property (point) 'claude-compose-entry)))
+  (let ((entry (get-text-property (if (eobp) (max (point-min) (1- (point))) (point))
+                                  'claude-compose-entry)))
     (unless entry
       (user-error "ここに履歴はありません"))
     (let ((index (seq-position
@@ -245,31 +278,58 @@
 
 (define-derived-mode claude-compose-history-mode special-mode "Claude履歴"
   "Claude に貼り付けた文章の履歴を表示するモード。"
-  (visual-line-mode 1))
+  (visual-line-mode 1)
+  ;; 最新の履歴を画面の一番下に表示する
+  (setq-local scroll-conservatively 101
+              scroll-margin 0))
 
 ;;; --- 履歴の呼び出し ---
 
+(defun claude-compose--check-input ()
+  "入力欄でなければエラーにする。ほかのバッファを書き換えないため。"
+  (unless (derived-mode-p 'claude-compose-mode)
+    (user-error "Claude の入力欄で使ってください（C-c s で開きます）")))
+
+(defun claude-compose--input-text ()
+  "入力欄の文章全体を返す。
+装飾が付いたままだと、保存した履歴を読み込めなくなるため、文字だけにする。"
+  (save-restriction
+    (widen)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
 (defun claude-compose--replace-input (text)
   "入力欄の中身を TEXT に置き換える。"
+  (widen)
   (erase-buffer)
   (insert text))
 
 (defun claude-compose--recall (index)
   "INDEX 番目の履歴を入力欄に出す。nil なら、呼び出す前の文章に戻す。"
-  (unless claude-compose--recall-index
-    (setq claude-compose--recall-draft
-          (buffer-substring-no-properties (point-min) (point-max))))
-  (setq claude-compose--recall-index index)
+  (let ((text (claude-compose--input-text)))
+    (cond
+     ((null claude-compose--recall-index)
+      (setq claude-compose--recall-draft text))
+     ;; 呼び出したあとに編集した文章も、失われないよう書きかけに加える
+     ((not (or (string-blank-p text)
+               (equal text claude-compose--recalled-text)))
+      (setq claude-compose--recall-draft
+            (if (string-blank-p claude-compose--recall-draft)
+                text
+              (concat (string-trim-right claude-compose--recall-draft)
+                      "\n\n" text))))))
+  (setq claude-compose--recall-index index
+        claude-compose--recalled-text
+        (when index
+          (plist-get (nth index (claude-compose--history
+                                 (car (claude-compose--destination))))
+                     :text)))
   (claude-compose--replace-input
-   (if index
-       (plist-get (nth index (claude-compose--history
-                              (car (claude-compose--destination))))
-                  :text)
-     claude-compose--recall-draft)))
+   (or claude-compose--recalled-text claude-compose--recall-draft)))
 
 (defun claude-compose-previous ()
   "1 つ前の履歴を呼び出す。"
   (interactive)
+  (claude-compose--check-input)
   (let ((index (if claude-compose--recall-index
                    (1+ claude-compose--recall-index)
                  0)))
@@ -281,9 +341,10 @@
 (defun claude-compose-next ()
   "1 つ後の履歴を呼び出す。最後は、呼び出す前の文章に戻る。"
   (interactive)
+  (claude-compose--check-input)
   (unless claude-compose--recall-index
     (user-error "これより後の履歴はありません"))
-  (claude-compose--recall (unless (zerop claude-compose--recall-index)
+  (claude-compose--recall (when (> claude-compose--recall-index 0)
                             (1- claude-compose--recall-index))))
 
 ;;; --- 貼り付け ---
@@ -326,14 +387,16 @@ end run"
   "入力欄の文章を送り先のアプリに貼り付ける。送信はしない。
 成功したら文章を履歴に移し、入力欄を空にする。"
   (interactive)
-  (let* (;; 文字の装飾が付いたままだと、保存した履歴を読み込めなくなる
-         (text (string-trim-right
-                (buffer-substring-no-properties (point-min) (point-max))))
+  (claude-compose--check-input)
+  (let* ((text (string-trim-right (claude-compose--input-text)))
          (destination (claude-compose--destination))
          (app (car destination))
          (link (cdr (assoc (cdr destination) (claude-compose--projects)))))
     (when (string-blank-p text)
       (user-error "貼り付ける文章がありません"))
+    (when (and (cdr destination) (not link))
+      (user-error "「%s」は登録されていません。C-c C-d で送り先を選び直してください"
+                  (cdr destination)))
     (when (process-live-p claude-compose--process)
       (user-error "貼り付けの途中です"))
     (claude-compose--save-draft)
@@ -360,29 +423,52 @@ end run"
                                          (process-exit-status process)
                                          output))))))))
 
+(defun claude-compose--clear-sent (text)
+  "貼り付けた TEXT を入力欄から消す。履歴を呼び出していたら、元の書きかけに戻す。"
+  (when-let ((buffer (get-buffer claude-compose--input-name)))
+    (with-current-buffer buffer
+      ;; 貼り付けている間に履歴を呼び出すと、貼り付けた文章が書きかけに入る
+      (when (and claude-compose--recall-index
+                 (equal (string-trim-right claude-compose--recall-draft) text))
+        (setq claude-compose--recall-draft ""))
+      (if (equal (string-trim-right (claude-compose--input-text)) text)
+          (progn
+            (claude-compose--replace-input
+             (if claude-compose--recall-index claude-compose--recall-draft ""))
+            (setq claude-compose--recall-index nil))
+        ;; 貼り付けている間に書き換えられた文章は消さない
+        (when claude-compose--recall-index
+          (setq claude-compose--recall-index -1)))
+      (claude-compose--save-draft))))
+
 (defun claude-compose--finish (destination text status output)
   "DESTINATION への TEXT の貼り付け結果を、STATUS と OUTPUT から処理する。"
-  (let ((app (car destination)))
+  (let ((app (car destination))
+        ;; osascript が警告を出しても判定できるよう、結果の行だけを探す
+        (result (when (string-match "^\\(pasted\\|launched\\|timeout\\)$" output)
+                  (match-string 1 output))))
     (cond
      ((not (eq status 0))
       (message "%s に貼り付けできませんでした（文章は入力欄に残っています）。Emacs の「アクセシビリティ」と「オートメーション」の許可を確認してください: %s"
                app output))
-     ((equal output "pasted")
-      (claude-compose--add-history destination text)
-      (when-let ((buffer (get-buffer claude-compose--input-name)))
-        (with-current-buffer buffer
-          ;; 貼り付けている間に書き足された文章は消さない
-          (when (equal (string-trim-right (buffer-string)) text)
-            (erase-buffer))
-          (setq claude-compose--recall-index nil)
-          (claude-compose--save-draft)))
-      (claude-compose--render-history)
-      (message "貼り付けました（未送信）: %s" (claude-compose--label destination)))
-     ((equal output "launched")
+     ((equal result "pasted")
+      (let ((failure (condition-case err
+                         (progn (claude-compose--add-history destination text) nil)
+                       (error (error-message-string err)))))
+        (if failure
+            (message "貼り付けましたが、履歴に保存できませんでした（文章は入力欄に残っています）: %s"
+                     failure)
+          (claude-compose--clear-sent text)
+          (claude-compose--render-history)
+          (message "貼り付けました（未送信）: %s" (claude-compose--label destination)))))
+     ((equal result "launched")
       (message "%s を起動しました。画面が出たら、もう一度 C-c C-c を押してください" app))
-     (t
+     ((equal result "timeout")
       (message "%s が前面に出なかったため、貼り付けませんでした。もう一度 C-c C-c を押してください"
-               app)))))
+               app))
+     (t
+      (message "貼り付けの結果がわかりません。%s の入力欄を確認してください: %s"
+               app output)))))
 
 ;;; --- 書きかけの保存 ---
 
@@ -391,8 +477,14 @@ end run"
   (when-let ((buffer (get-buffer claude-compose--input-name)))
     (with-current-buffer buffer
       (when (buffer-modified-p)
-        (claude-compose--write "draft.eld" (buffer-substring-no-properties
-                                            (point-min) (point-max)))
+        (claude-compose--write
+         "draft.eld"
+         (list :text (claude-compose--input-text)
+               ;; 履歴を呼び出している間は、元の書きかけも残す
+               :recalled (and claude-compose--recall-index
+                              claude-compose--recalled-text)
+               :draft (and claude-compose--recall-index
+                           claude-compose--recall-draft)))
         (set-buffer-modified-p nil)))))
 
 ;;; --- 入力欄 ---
@@ -426,14 +518,21 @@ end run"
 (defun claude-compose--input-buffer ()
   "入力欄のバッファを返す。なければ作り、書きかけを読み込む。"
   (or (get-buffer claude-compose--input-name)
-      (with-current-buffer (get-buffer-create claude-compose--input-name)
-        (setq default-directory (expand-file-name "~/"))
-        (claude-compose-mode)
-        (insert (or (car (claude-compose--read-all "draft.eld")) ""))
-        (set-buffer-modified-p nil)
-        (setq buffer-undo-list nil
-              claude-compose--recall-index nil)
-        (current-buffer))))
+      (let* ((saved (car (claude-compose--read-all "draft.eld")))
+             (saved (and (proper-list-p saved) saved))
+             (draft (plist-get saved :draft)))
+        (with-current-buffer (get-buffer-create claude-compose--input-name)
+          (setq default-directory (expand-file-name "~/"))
+          (claude-compose-mode)
+          (insert (or (plist-get saved :text) ""))
+          (set-buffer-modified-p nil)
+          (setq buffer-undo-list nil
+                claude-compose--recall-index (and (plist-get saved :recalled)
+                                                  (stringp draft)
+                                                  -1)
+                claude-compose--recalled-text (plist-get saved :recalled)
+                claude-compose--recall-draft (or draft ""))
+          (current-buffer)))))
 
 (defun claude-compose--history-buffer ()
   "履歴のバッファを返す。なければ作る。"
@@ -460,7 +559,12 @@ end run"
          (window (get-buffer-window buffer)))
     (if window
         (select-window window)
-      (setq claude-compose--saved-windows (current-window-configuration))
+      ;; 履歴や一覧が表示されている間は、開く前の配置を上書きしない
+      (unless (and claude-compose--saved-windows
+                   (seq-some #'get-buffer-window
+                             (list claude-compose--history-name
+                                   claude-compose--projects-name)))
+        (setq claude-compose--saved-windows (current-window-configuration)))
       (let ((ignore-window-parameters t))
         (delete-other-windows))
       (set-window-dedicated-p nil nil)
@@ -496,6 +600,7 @@ end run"
     (claude-compose--show)
     (when text
       ;; 書きかけがあれば、消さずに後ろへ加える
+      (widen)
       (goto-char (point-max))
       (skip-chars-backward " \t\n")
       (delete-region (point) (point-max))
