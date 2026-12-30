@@ -72,7 +72,8 @@ sudo apt update && sudo apt install emacs ripgrep cmake
     ├── 04-completion   # Vertico/Consult 等のモダン補完
     ├── 05-whichkey     # キーバインドのガイド表示
     ├── 11-magit        # Git 操作 (Magit)
-    └── 14-vterm        # 高速ターミナル (vterm)
+    ├── 14-vterm        # 高速ターミナル (vterm)
+    └── 15-send-to-app  # 文章を Claude 等の入力欄に貼り付け (macOS)
 ```
 
 ##  主なキーバインド
@@ -86,6 +87,7 @@ sudo apt update && sudo apt install emacs ripgrep cmake
 | `M-x vterm` | ターミナル起動 |
 | `C-c w m` / `C-c w i` / `C-c w f` | ウィンドウの最大化 / 最小化 / 全画面 (macOS のみ) |
 | `C-c w` + 矢印キー | ウィンドウのサイズ変更。続けて矢印キーだけで変更可 (macOS のみ) |
+| `C-c s c` / `C-c s d` | 選択範囲 (なければバッファ全体) を Claude / Claude Duet の入力欄に貼り付け。送信はしない (macOS のみ) |
 
 ---
 
